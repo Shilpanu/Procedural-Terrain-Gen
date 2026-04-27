@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>3D Procedural Terrain | Dynamic Landscape Generator</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', 'Poppins', 'Montserrat', sans-serif;
+        }
+
+        /* UI Overlay */
+        #info {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 100;
+            background: rgba(0,0,0,0.7);
+            backdrop-filter: blur(10px);
+            padding: 12px 24px;
+            border-radius: 32px;
+            color: white;
+            pointer-events: none;
+            font-size: 14px;
+            border-left: 4px solid #ff8c00;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+            font-weight: 500;
+            letter-spacing: 0.5px;
+        }
+
+        #info h1 {
+            margin: 0;
+            font-size: 1.2rem;
+            font-weight: 600;
+        }
+
+        #info p {
+            margin: 5px 0 0;
+            font-size: 0.8rem;
+            opacity: 0.8;
+        }
+
+        /* Controls Panel */
+        .controls-panel {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            z-index: 100;
+            background: rgba(0,0,0,0.75);
+            backdrop-filter: blur(8px);
+            padding: 15px 20px;
+            border-radius: 20px;
+            color: white;
+            font-family: monospace;
+            font-size: 12px;
+            border: 1px solid rgba(255,255,255,0.2);
+            pointer-events: auto;
+            min-width: 180px;
+            text-align: left;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.4);
+        }
+
+        .controls-panel h3 {
+            margin: 0 0 8px 0;
+            font-size: 14px;
+            color: #ffaa44;
+        }
+
+        .controls-panel button {
+            background: #ff8c00;
+            border: none;
+            color: #1e1e2a;
+            padding: 5px 12px;
+            border-radius: 20px;
+            cursor: pointer;
+            font-weight: bold;
+            margin-top: 8px;
+            transition: transform 0.2s, background 0.2s;
+            font-family: inherit;
+        }
+
+        .controls-panel button:hover {
+            background: #ffaa33;
+            transform: scale(1.02);
+        }
+
+        .stat {
+            margin: 5px 0;
+            font-size: 11px;
+            color: #ddd;
+        }
+
+        .slider-container {
+            margin-top: 10px;
+        }
+
+        input {
+            width: 100%;
+            cursor: pointer;
+            background: #2c2c3a;
+            accent-color: #ff8c00;
+        }
+
+        .note {
+            font-size: 10px;
+            opacity: 0.6;
+            margin-top: 8px;
+            text-align: center;
+        }
+
+        @media (max-width: 600px) {
+            .controls-panel { transform: scale(0.9); right: 5px; bottom: 5px; padding: 10px; }
+            #info { top: 10px; left: 10px; padding: 6px 12px; }
+        }
+    </style>
+</head>
+<body>
+    <div id="info">
+        <h1>🏔️ 3D Procedural Terrain | Fractal Noise</h1>
+        <p>Drag to orbit • Scroll to zoom • Dynamic colors based on height</p>
+    </div>
+    <div class="controls-panel">
+        <h3>🌄 Terrain Controls</h3>
+        <div class="stat">⛰️ Amplitude: <span id="ampVal">1.2</span></div>
+        <input type="range" id="amplitude" min="0.4" max="2.2" step="0.01" value="1.2">
+        <div class="stat">🌀 Frequency: <span id="freqVal">0.18</span></div>
+        <input type="range" id="frequency" min="0.05" max="0.45" step="0.005" value="0.18">
+        <div class="stat">📊 Octaves: <span id="octVal">4</span></div>
+        <input type="range" id="octaves" min="1" max="6" step="1" value="4">
+        <button id="regenerateBtn">⟳ Regenerate Terrain</button>
+        <div class="note">✨ Procedural noise (Simplex-inspired) | Wireframe mode available via console: toggleWire()</div>
+    </div>
+
+    <!-- Import Three.js core and add-ons -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.128.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.128.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+        // --- Setup Scene, Camera, Renderers ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x071a3b); // deep night sky
+        scene.fog = new THREE.FogExp2(0x071a3b, 0.008); // atmospheric fog
+
+        // Camera: perspective
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(18, 12, 22);
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true; // enable shadows for better depth
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // CSS2 renderer for subtle labels (optional)
+        const labelRenderer = new CSS2DRenderer();
+        labelRenderer.setSize(window.innerWidth, window.innerHeight);
+        labelRenderer.domElement.style.position = 'absolute';
+        labelRenderer.domElement.style.top = '0px';
+        labelRenderer.domElement.style.left = '0px';
+        labelRenderer.domElement.style.pointerEvents = 'none';
+        document.body.appendChild(labelRenderer.domElement);
+
+        // --- Controls ---
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.rotateSpeed = 1.0;
+        controls.zoomSpeed = 1.2;
+        controls.panSpeed = 0.8;
+        controls.enableZoom = true;
+        controls.enablePan = true;
+        controls.maxPolarAngle = Math.PI / 2.2;
+        
+        // --- Lighting System: Dynamic and dramatic ---
+        // Ambient light
+        const ambientLight = new THREE.AmbientLight(0x404060, 0.65);
+        scene.add(ambientLight);
+        
+        // Directional Light (sun)
+        const sunLight = new THREE.DirectionalLight(0xffeedd, 1.2);
+        sunLight.position.set(10, 20, 5);
+        sunLight.castShadow = true;
+        sunLight.receiveShadow = true;
+        sunLight.shadow.mapSize.width = 1024;
+        sunLight.shadow.mapSize.height = 1024;
+        sunLight.shadow.camera.near = 0.5;
+        sunLight.shadow.camera.far = 40;
+        sunLight.shadow.camera.left = -10;
+        sunLight.shadow.camera.right = 10;
+        sunLight.shadow.camera.top = 10;
+        sunLight.shadow.camera.bottom = -10;
+        scene.add(sunLight);
+        
+        // Fill light from below (rim)
+        const fillLight = new THREE.PointLight(0x5577aa, 0.4);
+        fillLight.position.set(0, -5, 0);
+        scene.add(fillLight);
+        
+        // Back rim light
+        const backLight = new THREE.PointLight(0xffaa66, 0.5);
+        backLight.position.set(-5, 10, -8);
+        scene.add(backLight);
+        
+        // Soft global fill
+        const softFill = new THREE.PointLight(0x88aaff, 0.3);
+        softFill.position.set(3, 8, 4);
+        scene.add(softFill);
+        
+        // Optional: Simple sky effect with a gradient? not needed, but add stars? (tiny particles)
+        const starGeometry = new THREE.BufferGeometry();
+        const starCount = 1200;
+        const starPositions = new Float32Array(starCount * 3);
+        for (let i = 0; i < starCount; i++) {
+            starPositions[i*3] = (Math.random() - 0.5) * 200;
+            starPositions[i*3+1] = (Math.random() - 0.5) * 50 + 15;
+            starPositions[i*3+2] = (Math.random() - 0.5) * 100 - 50;
+        }
+        starGeometry.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+        const starMaterial = new THREE.PointsMaterial({ color: 0xffffff, size: 0.12, transparent: true, opacity: 0.6 });
+        const stars = new THREE.Points(starGeometry, starMaterial);
+        scene.add(stars);
+        
+        // --- Terrain Parameters ---
+        let terrainMesh = null;
+        const SIZE = 32;          // grid segments per side (32x32 = 1089 vertices)
+        const WIDTH = 28;         // total width in world units
+        const HEIGHT_RANGE = 5.5;
+        
+        // Simple seeded pseudo-random but deterministic noise (fractal Brownian Motion style)
+        // Using a hash function to generate smooth noise (cosine interpolation based)
+        // Actually implement a basic 2D simplex-inspired noise for procedural terrain.
+        function hash(ix, iy) {
+            const n = ix * 374761393 + iy * 668265263;
+            let h = (n ^ (n >> 13)) * 1274126177;
+            return (h ^ (h >> 15)) & 0x7fffffff;
+        }
+        
+        function smoothStep(t) {
+            return t * t * (3 - 2 * t);
+        }
+        
+        function noise2D(x, y) {
+            const ix = Math.floor(x);
+            const iy = Math.floor(y);
+            const fx = x - ix;
+            const fy = y - iy;
+            const sx = smoothStep(fx);
+            const sy = smoothStep(fy);
+            
+            const v00 = (hash(ix, iy) % 10000) / 10000.0;
+            const v10 = (hash(ix+1, iy) % 10000) / 10000.0;
+            const v01 = (hash(ix, iy+1) % 10000) / 10000.0;
+            const v11 = (hash(ix+1, iy+1) % 10000) / 10000.0;
+            
+            const vx0 = v00 * (1 - sx) + v10 * sx;
+            const vx1 = v01 * (1 - sx) + v11 * sx;
+            return vx0 * (1 - sy) + vx1 * sy;
+        }
+        
+        // Fractal Brownian Motion (fBm)
+        function fBm(x, y, octaves, persistence = 0.5, lacunarity = 2.0) {
+            let value = 0;
+            let amplitude = 0.6;
+            let frequency = 1.0;
+            let maxAmp = 0;
+            for (let i = 0; i < octaves; i++) {
+                value += amplitude * (noise2D(x * frequency, y * frequency) * 2 - 1);
+                maxAmp += amplitude;
+                amplitude *= persistence;
+                frequency *= lacunarity;
+            }
+            return value / maxAmp; // range ~ [-1, 1]
+        }
+        
+        // Color mapping based on height and slope (height-based)
+        function getColorForHeight(y, minY, maxY) {
+            const t = (y - minY) / (maxY - minY); // 0 to 1
+            // water/sand -> grass -> forest -> rock -> snow
+            if (t < 0.15) return new THREE.Color(0x3a6ea5); // deep water
+            if (t < 0.25) return new THREE.Color(0xc2b280); // sand/beach
+            if (t < 0.5) return new THREE.Color(0x6c9e4f);  // grass
+            if (t < 0.75) return new THREE.Color(0x5d8c48); // dense forest
+            if (t < 0.9) return new THREE.Color(0x8b7a6b);  // rock
+            return new THREE.Color(0xe0e0e0); // snow peak
+        }
+        
+        // Generate terrain geometry with current parameters
+        function generateTerrain(amplitude, frequency, octaves) {
+            const geometry = new THREE.BufferGeometry();
+            const vertices = [];
+            const indices = [];
+            const normals = [];
+            const colors = [];
+            
+            const step = WIDTH / SIZE;
+            const half = WIDTH / 2;
+            
+            // First pass: compute heights and store in array
+            const heightMap = Array(SIZE+1).fill().map(() => Array(SIZE+1).fill(0));
+            let minY = Infinity, maxY = -Infinity;
+            
+            for (let i = 0; i <= SIZE; i++) {
+                const x = -half + i * step;
+                for (let j = 0; j <= SIZE; j++) {
+                    const z = -half + j * step;
+                    // procedural noise value with fBm
+                    let noiseVal = fBm(x * frequency, z * frequency, octaves, 0.5, 2.0);
+                    // additional shaping for more dramatic ridges
+                    let height = noiseVal * amplitude * HEIGHT_RANGE;
+                    // add subtle secondary ridge using absolute value for extra roughness
+                    const ridge = Math.abs(fBm(x * frequency * 1.8, z * frequency * 1.8, 3, 0.4, 2.2)) * 0.7;
+                    height += ridge * (amplitude * 1.2) * 0.6;
+                    heightMap[i][j] = height;
+                    if (height < minY) minY = height;
+                    if (height > maxY) maxY = height;
+                }
+            }
+            
+            // Build vertices and colors
+            for (let i = 0; i <= SIZE; i++) {
+                const x = -half + i * step;
+                for (let j = 0; j <= SIZE; j++) {
+                    const y = heightMap[i][j];
+                    const z = -half + j * step;
+                    vertices.push(x, y, z);
+                    const color = getColorForHeight(y, minY, maxY);
+                    colors.push(color.r, color.g, color.b);
+                }
+            }
+            
+            // Build indices (two triangles per cell)
+            for (let i = 0; i < SIZE; i++) {
+                for (let j = 0; j < SIZE; j++) {
+                    const a = i * (SIZE+1) + j;
+                    const b = i * (SIZE+1) + j + 1;
+                    const c = (i+1) * (SIZE+1) + j;
+                    const d = (i+1) * (SIZE+1) + j + 1;
+                    
+                    indices.push(a, b, c);
+                    indices.push(b, d, c);
+                }
+            }
+            
+            geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vertices), 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
+            geometry.setIndex(indices);
+            
+            // Compute normals for realistic lighting
+            geometry.computeVertexNormals();
+            
+            // Material: standard material with vertex colors enabled for rich shading
+            const material = new THREE.MeshStandardMaterial({
+                vertexColors: true,
+                flatShading: false,
+                roughness: 0.65,
+                metalness: 0.15,
+                emissive: 0x000000,
+                side: THREE.DoubleSide
+            });
+            
+            const mesh = new THREE.Mesh(geometry, material);
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            mesh.position.y = 0;
+            return { mesh, minY, maxY };
+        }
+        
+        // Update or replace terrain
+        let currentMinY = -1, currentMaxY = 3;
+        function updateTerrain() {
+            const amp = parseFloat(document.getElementById('amplitude').value);
+            const freq = parseFloat(document.getElementById('frequency').value);
+            const oct = parseInt(document.getElementById('octaves').value);
+            
+            document.getElementById('ampVal').innerText = amp.toFixed(2);
+            document.getElementById('freqVal').innerText = freq.toFixed(3);
+            document.getElementById('octVal').innerText = oct;
+            
+            const { mesh, minY, maxY } = generateTerrain(amp, freq, oct);
+            if (terrainMesh) {
+                scene.remove(terrainMesh);
+                // dispose old geometry to avoid memory leaks
+                if (terrainMesh.geometry) terrainMesh.geometry.dispose();
+            }
+            terrainMesh = mesh;
+            scene.add(terrainMesh);
+            currentMinY = minY;
+            currentMaxY = maxY;
+            
+            // Optional: add a simple reflective water plane at lowest level? not needed but adds effect
+            // but we can adjust fog or small particles
+        }
+        
+        // Add a simple particle system for mist/atmosphere
+        const mistParticleCount = 800;
+        const mistGeometry = new THREE.BufferGeometry();
+        const mistPositions = new Float32Array(mistParticleCount * 3);
+        for (let i = 0; i < mistParticleCount; i++) {
+            mistPositions[i*3] = (Math.random() - 0.5) * 40;
+            mistPositions[i*3+1] = Math.random() * 7;
+            mistPositions[i*3+2] = (Math.random() - 0.5) * 35;
+        }
+        mistGeometry.setAttribute('position', new THREE.BufferAttribute(mistPositions, 3));
+        const mistMaterial = new THREE.PointsMaterial({ color: 0xc8e4ff, size: 0.08, transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending });
+        const mistParticles = new THREE.Points(mistGeometry, mistMaterial);
+        scene.add(mistParticles);
+        
+        // Simple rotating cloud layer (transparent ring)
+        const cloudRingGeometry = new THREE.TorusGeometry(14, 0.4, 64, 200);
+        const cloudMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x6688aa, transparent: true, opacity: 0.2, side: THREE.DoubleSide });
+        const cloudRing = new THREE.Mesh(cloudRingGeometry, cloudMaterial);
+        cloudRing.rotation.x = Math.PI / 2.5;
+        cloudRing.position.y = 5.2;
+        scene.add(cloudRing);
+        
+        // Another low cloud ring
+        const lowCloud = new THREE.TorusGeometry(12, 0.25, 32, 150);
+        const lowCloudMat = new THREE.MeshStandardMaterial({ color: 0xddffff, transparent: true, opacity: 0.15 });
+        const cloudRing2 = new THREE.Mesh(lowCloud, lowCloudMat);
+        cloudRing2.rotation.x = Math.PI / 2.2;
+        cloudRing2.position.y = 3.8;
+        scene.add(cloudRing2);
+        
+        // --- Animation Loop & Dynamic cloud movement ---
+        let time = 0;
+        
+        // Also add a subtle directional light helper for realism
+        const helperObj = new THREE.AxesHelper(5);
+        // scene.add(helperObj); // disabled by default
+        
+        // UI Interactions
+        document.getElementById('regenerateBtn').addEventListener('click', () => {
+            updateTerrain();
+        });
+        
+        const ampSlider = document.getElementById('amplitude');
+        const freqSlider = document.getElementById('frequency');
+        const octSlider = document.getElementById('octaves');
+        
+        function regenerateFromSliders() {
+            updateTerrain();
+        }
+        
+        ampSlider.addEventListener('input', regenerateFromSliders);
+        freqSlider.addEventListener('input', regenerateFromSliders);
+        octSlider.addEventListener('input', regenerateFromSliders);
+        
+        // Initial terrain generation
+        updateTerrain();
+        
+        // Simple CSS2D label for peak (if we find highest point later, just add static label)
+        const peakLabelDiv = document.createElement('div');
+        peakLabelDiv.textContent = '🏔️ Summit';
+        peakLabelDiv.style.color = '#fff';
+        peakLabelDiv.style.fontSize = '14px';
+        peakLabelDiv.style.fontWeight = 'bold';
+        peakLabelDiv.style.textShadow = '1px 1px 0px black';
+        peakLabelDiv.style.background = 'rgba(0,0,0,0.5)';
+        peakLabelDiv.style.padding = '2px 8px';
+        peakLabelDiv.style.borderRadius = '20px';
+        peakLabelDiv.style.backdropFilter = 'blur(4px)';
+        const peakLabel = new CSS2DObject(peakLabelDiv);
+        scene.add(peakLabel);
+        
+        // Dynamic water reflection effect: add a simple transparent plane beneath terrain?
+        // Not needed, but adds visual pop: add a shiny grid helper at base
+        const gridHelper = new THREE.GridHelper(40, 20, 0x88aaff, 0x335588);
+        gridHelper.position.y = -2.5;
+        gridHelper.material.transparent = true;
+        gridHelper.material.opacity = 0.35;
+        scene.add(gridHelper);
+        
+        // Animate clouds and update label position based on highest point in current terrain (for fun)
+        function updatePeakLabel() {
+            if (!terrainMesh) return;
+            const positions = terrainMesh.geometry.attributes.position.array;
+            let maxY = -Infinity;
+            let maxX = 0, maxZ = 0;
+            for (let i = 0; i < positions.length; i += 3) {
+                const y = positions[i+1];
+                if (y > maxY) {
+                    maxY = y;
+                    maxX = positions[i];
+                    maxZ = positions[i+2];
+                }
+            }
+            if (isFinite(maxY)) {
+                peakLabel.position.set(maxX, maxY + 0.5, maxZ);
+            }
+        }
+        
+        // Simple wireframe toggle via console but also add key? add secret button but not needed
+        window.toggleWire = () => {
+            if (terrainMesh) {
+                terrainMesh.material.wireframe = !terrainMesh.material.wireframe;
+            }
+        };
+        
+        // Add floating particles (dust motes)
+        const dustCount = 400;
+        const dustGeo = new THREE.BufferGeometry();
+        const dustPositionsArray = new Float32Array(dustCount * 3);
+        for (let i = 0; i < dustCount; i++) {
+            dustPositionsArray[i*3] = (Math.random() - 0.5) * 32;
+            dustPositionsArray[i*3+1] = Math.random() * 7;
+            dustPositionsArray[i*3+2] = (Math.random() - 0.5) * 30;
+        }
+        dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositionsArray, 3));
+        const dustMat = new THREE.PointsMaterial({ color: 0xffaa77, size: 0.05, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending });
+        const dustParticles = new THREE.Points(dustGeo, dustMat);
+        scene.add(dustParticles);
+        
+        // --- Animation Loop: update clouds, rotate stars subtly, and peak label ---
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.008;
+            
+            // Rotate clouds slowly
+            cloudRing.rotation.z += 0.002;
+            cloudRing2.rotation.z -= 0.0015;
+            // animate stars rotation
+            stars.rotation.y += 0.0005;
+            stars.rotation.x += 0.0003;
+            // move mist particles slightly
+            mistParticles.rotation.y += 0.001;
+            dustParticles.rotation.y += 0.002;
+            
+            // Update peak label every few frames
+            if (Math.floor(time * 30) % 30 === 0) updatePeakLabel();
+            
+            // slight color shift for sunLight
+            const hue = Math.sin(time * 0.1) * 0.05;
+            sunLight.intensity = 1.1 + Math.sin(time * 0.2) * 0.05;
+            
+            // Update controls and render
+            controls.update(); // only needed if damping or autoRotate, but we call for smoothness
+            renderer.render(scene, camera);
+            labelRenderer.render(scene, camera);
+        }
+        
+        animate();
+        
+        // Handle window resize
+        window.addEventListener('resize', onWindowResize, false);
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            labelRenderer.setSize(window.innerWidth, window.innerHeight);
+        }
+        
+        // Console info
+        console.log('3D Procedural Terrain ready | Use toggleWire() to switch wireframe mode');
+        
+        // small addition: show instructions in console
+        const styleConsole = "color: #ffaa44; font-size: 12px;";
+        console.log("%c✨ Procedural Terrain active — adjust sliders for real-time generation! 🌄", styleConsole);
+    </script>
+</body>
+</html>
